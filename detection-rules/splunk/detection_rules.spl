@@ -1,0 +1,118 @@
+| ============================================================
+| SOC Homelab - Splunk Detection Rules
+| MITRE ATT&CK Coverage: T1110.001, T1059.001, T1110.003,
+|                         T1021.001, T1053.005
+| ============================================================
+| Deploy these as Saved Searches or Correlation Rules in Splunk.
+| Index: main (adjust to your environment)
+| Sourcetype: WinEventLog:Security, XmlWinEventLog:Microsoft-Windows-Sysmon/Operational
+| ============================================================
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 1: T1110.001 - Brute Force (Password Guessing)
+| Trigger: 10+ failed logons to the same account from the
+|          same source IP within 5 minutes
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="WinEventLog:Security" EventCode=4625
+| bin _time span=5m
+| stats count as failed_attempts dc(TargetUserName) as unique_users values(TargetUserName) as targets by src_ip, _time
+| where failed_attempts >= 10 AND unique_users <= 2
+| eval severity=if(failed_attempts >= 20, "CRITICAL", "HIGH")
+| eval mitre_technique="T1110.001"
+| eval alert_name="Brute Force - Password Guessing Detected"
+| table _time, src_ip, targets, failed_attempts, severity, mitre_technique
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 2: T1059.001 - Suspicious PowerShell Execution
+| Trigger: PowerShell with encoded commands, download cradles,
+|          or AMSI bypass patterns
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1
+  Image="*\\powershell.exe" OR Image="*\\pwsh.exe"
+| where match(CommandLine, "(?i)(-enc|-encodedcommand|-e\s+[A-Za-z0-9+/=]{20,})")
+    OR match(CommandLine, "(?i)(downloadstring|downloadfile|invoke-webrequest|iwr|wget|curl)")
+    OR match(CommandLine, "(?i)(invoke-expression|iex|invoke-command)")
+    OR match(CommandLine, "(?i)(amsiutils|amsiinitfailed)")
+    OR match(CommandLine, "(?i)(-nop\s+-noni|-w\s+hidden|-windowstyle\s+hidden)")
+| eval severity=case(
+    match(CommandLine, "(?i)(amsiutils|amsiinitfailed)"), "CRITICAL",
+    match(CommandLine, "(?i)(-enc|-encodedcommand)"), "HIGH",
+    match(CommandLine, "(?i)(downloadstring|downloadfile)"), "HIGH",
+    1==1, "MEDIUM"
+  )
+| eval mitre_technique="T1059.001"
+| eval alert_name="Suspicious PowerShell Execution"
+| table _time, Computer, User, CommandLine, ParentImage, severity, mitre_technique
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 3: T1110.003 - Password Spraying
+| Trigger: Same source IP fails login against 5+ unique accounts
+|          within 10 minutes (one password, many accounts)
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="WinEventLog:Security" EventCode=4625
+| bin _time span=10m
+| stats count as failed_attempts dc(TargetUserName) as unique_accounts values(TargetUserName) as targeted_accounts by src_ip, _time
+| where unique_accounts >= 5
+| eval severity=if(unique_accounts >= 10, "CRITICAL", "HIGH")
+| eval mitre_technique="T1110.003"
+| eval alert_name="Password Spraying Detected"
+| table _time, src_ip, unique_accounts, targeted_accounts, failed_attempts, severity, mitre_technique
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 4: T1021.001 - Lateral Movement via RDP
+| Trigger: RDP logon (Type 10) to 2+ internal servers from
+|          a workstation within 30 minutes
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="WinEventLog:Security" EventCode=4624 LogonType=10
+| bin _time span=30m
+| stats dc(Computer) as servers_accessed values(Computer) as server_list by TargetUserName, src_ip, _time
+| where servers_accessed >= 2
+| eval severity=if(servers_accessed >= 3, "CRITICAL", "HIGH")
+| eval mitre_technique="T1021.001"
+| eval alert_name="Potential Lateral Movement via RDP"
+| table _time, TargetUserName, src_ip, servers_accessed, server_list, severity, mitre_technique
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 5: T1053.005 - Scheduled Task Persistence
+| Trigger: schtasks.exe creating tasks with suspicious
+|          attributes (SYSTEM context, encoded commands, Temp path)
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1
+  Image="*\\schtasks.exe" CommandLine="*/Create*"
+| where match(CommandLine, "(?i)(/RU\s+SYSTEM|/SC\s+ONLOGON|\\\\Temp\\\\|encodedcommand|-enc)")
+| eval severity=case(
+    match(CommandLine, "(?i)(-enc|encodedcommand)"), "CRITICAL",
+    match(CommandLine, "(?i)/RU\s+SYSTEM"), "HIGH",
+    1==1, "MEDIUM"
+  )
+| eval mitre_technique="T1053.005"
+| eval alert_name="Suspicious Scheduled Task Creation"
+| table _time, Computer, User, CommandLine, ParentImage, severity, mitre_technique
+
+
+| ────────────────────────────────────────────────────────────
+| RULE 6: Brute Force Followed by Successful Logon
+| Trigger: 5+ failures then a success from the same IP
+|          within 10 minutes (confirms account compromise)
+| ────────────────────────────────────────────────────────────
+
+index=main sourcetype="WinEventLog:Security" (EventCode=4625 OR EventCode=4624)
+| sort _time
+| stats count(eval(EventCode=4625)) as failures count(eval(EventCode=4624)) as successes latest(eval(if(EventCode=4624, _time, null()))) as success_time earliest(_time) as first_failure by src_ip, TargetUserName
+| where failures >= 5 AND successes >= 1
+| eval time_diff_minutes=round((success_time - first_failure) / 60, 1)
+| where time_diff_minutes <= 10
+| eval severity="CRITICAL"
+| eval mitre_technique="T1110"
+| eval alert_name="Brute Force Success - Account Likely Compromised"
+| table src_ip, TargetUserName, failures, time_diff_minutes, severity, mitre_technique

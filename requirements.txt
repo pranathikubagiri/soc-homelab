@@ -1,0 +1,5 @@
+# No external dependencies required for core scripts.
+# All scripts use Python 3.10+ standard library only.
+#
+# Optional (for live threat intelligence enrichment):
+# pip install requests   # if you prefer requests over urllib

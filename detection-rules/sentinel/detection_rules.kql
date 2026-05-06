@@ -1,0 +1,147 @@
+// ============================================================
+// SOC Homelab - Microsoft Sentinel Analytics Rules (KQL)
+// MITRE ATT&CK Coverage: T1110.001, T1059.001, T1110.003,
+//                         T1021.001, T1053.005
+// ============================================================
+// Deploy via: Sentinel > Analytics > Create > Scheduled Query
+// Data tables: SecurityEvent, Sysmon (via AMA), Syslog
+// ============================================================
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 1: T1110.001 - Brute Force (Password Guessing)
+// 10+ failed logons to same account from same IP in 5 min
+// ────────────────────────────────────────────────────────────
+
+SecurityEvent
+| where EventID == 4625
+| where TimeGenerated > ago(5m)
+| summarize
+    FailedAttempts = count(),
+    FirstAttempt = min(TimeGenerated),
+    LastAttempt = max(TimeGenerated),
+    TargetAccounts = make_set(TargetUserName)
+  by IpAddress, Computer
+| where FailedAttempts >= 10
+| extend Severity = iff(FailedAttempts >= 20, "Critical", "High")
+| extend MitreTechnique = "T1110.001"
+| extend AlertName = "Brute Force - Password Guessing Detected"
+| project AlertName, Severity, IpAddress, Computer, FailedAttempts,
+          TargetAccounts, FirstAttempt, LastAttempt, MitreTechnique
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 2: T1059.001 - Suspicious PowerShell Execution
+// Encoded commands, download cradles, AMSI bypass
+// ────────────────────────────────────────────────────────────
+
+Sysmon
+| where EventID == 1
+| where Image endswith "\\powershell.exe" or Image endswith "\\pwsh.exe"
+| where CommandLine matches regex @"(?i)(-enc|-encodedcommand)"
+    or CommandLine matches regex @"(?i)(downloadstring|downloadfile|invoke-webrequest)"
+    or CommandLine matches regex @"(?i)(invoke-expression|iex\s)"
+    or CommandLine matches regex @"(?i)(amsiutils|amsiinitfailed)"
+    or CommandLine matches regex @"(?i)(-nop\s+-noni|-w\s+hidden)"
+| extend Severity = case(
+    CommandLine matches regex @"(?i)(amsiutils|amsiinitfailed)", "Critical",
+    CommandLine matches regex @"(?i)(-enc|-encodedcommand)", "High",
+    CommandLine matches regex @"(?i)(downloadstring|downloadfile)", "High",
+    "Medium"
+  )
+| extend MitreTechnique = "T1059.001"
+| extend AlertName = "Suspicious PowerShell Execution"
+| project TimeGenerated, AlertName, Severity, Computer, User,
+          CommandLine, ParentImage, MitreTechnique
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 3: T1110.003 - Password Spraying
+// Same IP targets 5+ unique accounts in 10 minutes
+// ────────────────────────────────────────────────────────────
+
+SecurityEvent
+| where EventID == 4625
+| where TimeGenerated > ago(10m)
+| summarize
+    FailedAttempts = count(),
+    UniqueAccounts = dcount(TargetUserName),
+    TargetedAccounts = make_set(TargetUserName),
+    FirstAttempt = min(TimeGenerated),
+    LastAttempt = max(TimeGenerated)
+  by IpAddress
+| where UniqueAccounts >= 5
+| extend Severity = iff(UniqueAccounts >= 10, "Critical", "High")
+| extend MitreTechnique = "T1110.003"
+| extend AlertName = "Password Spraying Detected"
+| project AlertName, Severity, IpAddress, UniqueAccounts,
+          TargetedAccounts, FailedAttempts, FirstAttempt, LastAttempt, MitreTechnique
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 4: T1021.001 - Lateral Movement via RDP
+// RDP to 2+ servers from same source in 30 minutes
+// ────────────────────────────────────────────────────────────
+
+SecurityEvent
+| where EventID == 4624
+| where LogonType == 10
+| where TimeGenerated > ago(30m)
+| summarize
+    ServersAccessed = dcount(Computer),
+    ServerList = make_set(Computer),
+    SessionCount = count()
+  by TargetUserName, IpAddress
+| where ServersAccessed >= 2
+| extend Severity = iff(ServersAccessed >= 3, "Critical", "High")
+| extend MitreTechnique = "T1021.001"
+| extend AlertName = "Potential Lateral Movement via RDP"
+| project AlertName, Severity, TargetUserName, IpAddress,
+          ServersAccessed, ServerList, SessionCount, MitreTechnique
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 5: T1053.005 - Scheduled Task Persistence
+// schtasks.exe /Create with SYSTEM or suspicious paths
+// ────────────────────────────────────────────────────────────
+
+Sysmon
+| where EventID == 1
+| where Image endswith "\\schtasks.exe"
+| where CommandLine contains "/Create"
+| where CommandLine matches regex @"(?i)(/RU\s+SYSTEM|/SC\s+ONLOGON|\\\\Temp\\\\|encodedcommand|-enc)"
+| extend Severity = case(
+    CommandLine matches regex @"(?i)(-enc|encodedcommand)", "Critical",
+    CommandLine matches regex @"(?i)/RU\s+SYSTEM", "High",
+    "Medium"
+  )
+| extend MitreTechnique = "T1053.005"
+| extend AlertName = "Suspicious Scheduled Task Creation"
+| project TimeGenerated, AlertName, Severity, Computer, User,
+          CommandLine, ParentImage, MitreTechnique
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 6: Brute Force Success - Failed then Succeeded
+// 5+ failures followed by success from same IP in 10 min
+// ────────────────────────────────────────────────────────────
+
+let failures = SecurityEvent
+| where EventID == 4625
+| where TimeGenerated > ago(10m)
+| summarize FailCount = count(), FirstFail = min(TimeGenerated) by IpAddress, TargetUserName
+| where FailCount >= 5;
+let successes = SecurityEvent
+| where EventID == 4624
+| where TimeGenerated > ago(10m)
+| project SuccessTime = TimeGenerated, IpAddress, TargetUserName, Computer;
+failures
+| join kind=inner successes on IpAddress, TargetUserName
+| where SuccessTime > FirstFail
+| extend TimeDiffMinutes = datetime_diff('minute', SuccessTime, FirstFail)
+| where TimeDiffMinutes <= 10
+| extend Severity = "Critical"
+| extend MitreTechnique = "T1110"
+| extend AlertName = "Brute Force Success - Account Likely Compromised"
+| project AlertName, Severity, IpAddress, TargetUserName, Computer,
+          FailCount, TimeDiffMinutes, MitreTechnique

@@ -1,0 +1,19 @@
+# Generated log files (re-create with generate_sysmon_logs.py)
+sample-logs/sysmon_events.json
+sample-logs/windows_security_events.json
+sample-logs/auth_logs.json
+
+# Script output files (re-create by running scripts)
+scripts/parsed_events.json
+scripts/parsed_events.csv
+scripts/ioc_report.json
+scripts/enriched_alerts.json
+
+# Python
+__pycache__/
+*.pyc
+.env
+
+# OS
+.DS_Store
+Thumbs.db

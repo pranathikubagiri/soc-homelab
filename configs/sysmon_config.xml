@@ -1,0 +1,89 @@
+<!--
+  Sysmon Configuration for SOC Homelab
+  Optimized for detection of: T1110, T1059.001, T1110.003, T1021.001, T1053.005
+
+  Install: sysmon64.exe -accepteula -i sysmon_config.xml
+  Update:  sysmon64.exe -c sysmon_config.xml
+
+  Based on SwiftOnSecurity's sysmon-config with homelab-specific tuning.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation/>
+
+  <EventFiltering>
+
+    <!-- Event ID 1: Process Creation (CRITICAL for detection) -->
+    <RuleGroup name="ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <!-- T1059.001: PowerShell -->
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">pwsh.exe</Image>
+        <!-- T1053.005: Scheduled Tasks -->
+        <Image condition="end with">schtasks.exe</Image>
+        <Image condition="end with">at.exe</Image>
+        <!-- Lateral Movement tools -->
+        <Image condition="end with">mstsc.exe</Image>
+        <Image condition="end with">psexec.exe</Image>
+        <!-- Common attack tools -->
+        <Image condition="end with">cmd.exe</Image>
+        <Image condition="end with">wscript.exe</Image>
+        <Image condition="end with">cscript.exe</Image>
+        <Image condition="end with">mshta.exe</Image>
+        <Image condition="end with">regsvr32.exe</Image>
+        <Image condition="end with">rundll32.exe</Image>
+        <Image condition="end with">certutil.exe</Image>
+        <Image condition="end with">bitsadmin.exe</Image>
+        <!-- Credential dumping -->
+        <Image condition="end with">procdump.exe</Image>
+        <Image condition="end with">mimikatz.exe</Image>
+        <!-- Processes launched from suspicious locations -->
+        <Image condition="contains">\\Temp\\</Image>
+        <Image condition="contains">\\AppData\\</Image>
+        <Image condition="contains">\\Downloads\\</Image>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- Event ID 3: Network Connection -->
+    <RuleGroup name="NetworkConnect" groupRelation="or">
+      <NetworkConnect onmatch="include">
+        <!-- PowerShell network activity -->
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">pwsh.exe</Image>
+        <!-- RDP connections (T1021.001) -->
+        <DestinationPort condition="is">3389</DestinationPort>
+        <!-- Processes from Temp making connections -->
+        <Image condition="contains">\\Temp\\</Image>
+        <!-- Common C2 ports -->
+        <DestinationPort condition="is">4444</DestinationPort>
+        <DestinationPort condition="is">8080</DestinationPort>
+        <DestinationPort condition="is">8443</DestinationPort>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- Event ID 11: File Creation -->
+    <RuleGroup name="FileCreate" groupRelation="or">
+      <FileCreate onmatch="include">
+        <!-- Executables in suspicious locations -->
+        <TargetFilename condition="contains">\\Temp\\</TargetFilename>
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <!-- Startup persistence -->
+        <TargetFilename condition="contains">\\Startup\\</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- Event ID 12/13: Registry Changes (persistence) -->
+    <RuleGroup name="RegistryEvent" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="contains">\\Run\\</TargetObject>
+        <TargetObject condition="contains">\\RunOnce\\</TargetObject>
+        <TargetObject condition="contains">\\Services\\</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>

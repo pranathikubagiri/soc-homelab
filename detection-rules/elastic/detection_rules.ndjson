@@ -1,0 +1,122 @@
+// ============================================================
+// SOC Homelab - Elastic (KQL) Detection Rules
+// MITRE ATT&CK Coverage: T1110.001, T1059.001, T1110.003,
+//                         T1021.001, T1053.005
+// ============================================================
+// Deploy via: Kibana > Security > Detection Rules > Import
+// Index patterns: winlogbeat-*, filebeat-*, logs-*
+// ============================================================
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 1: T1110.001 - Brute Force (Password Guessing)
+// Threshold rule: 10+ Event ID 4625 from same source in 5 min
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "4625" AND winlog.event_data.LogonType: "3"
+
+// Rule Config:
+// Type: Threshold
+// Threshold field: source.ip
+// Threshold value: 10
+// Time window: 5 minutes
+// Severity: High
+// MITRE: Credential Access > Brute Force (T1110.001)
+// Tags: [attack.credential-access, attack.t1110.001]
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 2: T1059.001 - Suspicious PowerShell Execution
+// Custom query: Sysmon Event 1 with suspicious PowerShell args
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "1" AND process.name: ("powershell.exe" OR "pwsh.exe") AND
+// (
+//   process.command_line: (*-EncodedCommand* OR *-enc* OR *DownloadString* OR
+//     *DownloadFile* OR *Invoke-WebRequest* OR *IEX* OR *Invoke-Expression* OR
+//     *AmsiUtils* OR *amsiInitFailed* OR *-W Hidden* OR *-WindowStyle Hidden* OR
+//     *-NoP* OR *Net.WebClient*)
+// )
+
+// Rule Config:
+// Type: Custom Query
+// Severity: Critical
+// MITRE: Execution > PowerShell (T1059.001)
+// Tags: [attack.execution, attack.t1059.001]
+// Risk Score: 85
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 3: T1110.003 - Password Spraying
+// Threshold on unique users from same IP
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "4625" AND winlog.event_data.LogonType: "3"
+
+// Rule Config:
+// Type: Threshold
+// Threshold field: source.ip
+// Cardinality field: winlog.event_data.TargetUserName
+// Cardinality value: 5
+// Threshold value: 5
+// Time window: 10 minutes
+// Severity: High
+// MITRE: Credential Access > Password Spraying (T1110.003)
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 4: T1021.001 - Lateral Movement via RDP
+// Multiple RDP sessions to different hosts
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "4624" AND winlog.event_data.LogonType: "10"
+
+// Rule Config:
+// Type: Threshold
+// Threshold field: source.ip
+// Cardinality field: host.name
+// Cardinality value: 2
+// Threshold value: 2
+// Time window: 30 minutes
+// Severity: High
+// MITRE: Lateral Movement > Remote Desktop Protocol (T1021.001)
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 5: T1053.005 - Scheduled Task Persistence
+// schtasks.exe creating tasks with suspicious parameters
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "1" AND process.name: "schtasks.exe" AND
+// process.command_line: (*Create*) AND
+// (
+//   process.command_line: (*SYSTEM* OR *ONLOGON* OR *\\Temp\\* OR
+//     *EncodedCommand* OR *-enc* OR *powershell*)
+// )
+
+// Rule Config:
+// Type: Custom Query
+// Severity: High
+// MITRE: Persistence > Scheduled Task (T1053.005)
+// Tags: [attack.persistence, attack.t1053.005]
+// Risk Score: 75
+
+
+// ────────────────────────────────────────────────────────────
+// RULE 6: PowerShell Network Connection to External IP
+// Sysmon Event 3 from PowerShell to non-RFC1918 addresses
+// ────────────────────────────────────────────────────────────
+
+// KQL Query:
+// event.code: "3" AND process.name: ("powershell.exe" OR "pwsh.exe") AND
+// NOT destination.ip: (10.* OR 192.168.* OR 172.16.* OR 127.*)
+
+// Rule Config:
+// Type: Custom Query
+// Severity: Medium
+// MITRE: Execution > PowerShell (T1059.001), Command and Control (TA0011)
